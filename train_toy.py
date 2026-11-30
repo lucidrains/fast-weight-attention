@@ -22,6 +22,7 @@ from einops import rearrange
 from termcolor import colored
 
 from fast_weight_attention import FastWeightAttention
+from torch_einops_utils.shape import size
 from x_mlps_pytorch import Feedforwards
 
 # helpers
@@ -69,11 +70,13 @@ class MemorizingModel(nn.Module):
         muon_update = True,
         use_polar_express = False,
         max_learning_rate = 1e-2,
+        max_muon_learning_rate = 1.,
         max_fast_weight_norm = None,
         chunk_size = 4,
         use_forget_gate = True,
         use_gates = True,
         use_reverse_causal_target = False,
+        use_transformer_xl = False,
         max_seq_len = 2048
     ):
         super().__init__()
@@ -91,11 +94,13 @@ class MemorizingModel(nn.Module):
                     muon_update = muon_update,
                     use_polar_express = use_polar_express,
                     max_learning_rate = max_learning_rate,
+                    max_muon_learning_rate = max_muon_learning_rate,
                     use_gates = use_gates,
                     max_fast_weight_norm = max_fast_weight_norm,
                     use_reverse_causal_target = use_reverse_causal_target,
                     chunk_size = chunk_size,
-                    use_forget_gate = use_forget_gate
+                    use_forget_gate = use_forget_gate,
+                    use_transformer_xl = use_transformer_xl
                 ),
                 Feedforwards(dim, depth = 1)
             ]) for _ in range(depth)
@@ -112,7 +117,7 @@ class MemorizingModel(nn.Module):
     ):
         h = self.embed(x)
 
-        pos = torch.arange(x.shape[-1], device = x.device)
+        pos = torch.arange(size(x, 'b [n]'), device = x.device)
         h = h + self.pos_embed(pos)
 
         past_mems = default(past_mems, [None] * len(self.layers))
@@ -161,9 +166,11 @@ def train(
     muon_update = True,
     use_polar_express = True,
     max_learning_rate = 1e-3,
+    max_muon_learning_rate = 1.,
     max_fast_weight_norm = None,
     use_forget_gate = False,
     use_reverse_causal_target = False,
+    use_transformer_xl = False,
     single_run = False
 ):
     assert chunk_size <= half_len, 'chunk size must be less than or equal to half sequence length'
@@ -180,10 +187,10 @@ def train(
     print_header()
 
     print(colored(f'Hyperparameters:', 'cyan'))
-    print(f'  dim={dim}, heads={heads}, depth={depth}, forget_gate={use_forget_gate}')
+    print(f'  dim={dim}, heads={heads}, depth={depth}, forget_gate={use_forget_gate}, transformer_xl={use_transformer_xl}')
 
     if muon_update:
-        print(f'  Update Rule: Muon (polar_express={use_polar_express}) | max_lr={max_learning_rate}')
+        print(f'  Update Rule: Muon (polar_express={use_polar_express}) | max_lr={max_learning_rate} | max_muon_lr={max_muon_learning_rate}')
     else:
         print(f'  Update Rule: Plain | lr_base={lr} | max_fast_lr={max_learning_rate}')
 
@@ -208,10 +215,12 @@ def train(
             muon_update = muon_update,
             use_polar_express = use_polar_express,
             max_learning_rate = max_learning_rate,
+            max_muon_learning_rate = max_muon_learning_rate,
             chunk_size = chunk_size,
             use_forget_gate = use_forget_gate,
             use_gates = use_gates,
             use_reverse_causal_target = use_reverse_causal_target,
+            use_transformer_xl = use_transformer_xl,
             max_fast_weight_norm = max_fast_weight_norm,
             max_seq_len = total_len
         )
@@ -267,7 +276,7 @@ def train(
                     all_preds = all_preds[:, :-1]
 
                     preds_class = all_preds.argmax(dim = -1)
-                    acc = (preds_class[:, half_len:] == labels[:, half_len:]).float().mean()
+                    acc = (preds_class[:, half_len - 1:] == labels[:, half_len - 1:]).float().mean()
 
                     if i >= (num_batches - eval_batches):
                         last_accs.append(acc.item())
@@ -279,9 +288,9 @@ def train(
         per_pos = per_position_acc(model, num_tokens, batch_size, half_len, total_len)
 
         results[label] = sum(last_accs) / len(last_accs)
-        per_pos_results[label] = per_pos[half_len].item()
+        per_pos_results[label] = per_pos[half_len - 1].item()
 
-        pbar.write(colored(f'  Second half mean: {per_pos[half_len:].mean():.1%} | 1st token of 2nd half: {per_pos[half_len]:.1%}', 'dark_grey'))
+        pbar.write(colored(f'  Second half mean: {per_pos[half_len - 1:].mean():.1%} | 1st token of 2nd half: {per_pos[half_len - 1]:.1%}', 'dark_grey'))
 
     # report
 

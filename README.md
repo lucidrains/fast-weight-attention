@@ -37,6 +37,40 @@ retrieved = mem(tokens, return_next_memories = False)
 > Chunks shorter than `chunk_size` are processed immediately, with the last token of an incomplete chunk
 > excluded from the fast weight update.
 
+## Transformer XL segment recurrence
+
+Set `use_transformer_xl = True` to let each chunk attend to the cached keys and values of the immediately
+preceding segment, in addition to the fast weight memory. Long-range information still flows through the
+fast weights, while the very last segment stays available verbatim as a short-term KV memory.
+
+```python
+mem = FastWeightAttention(
+    512,
+    chunk_size = 64,
+    use_transformer_xl = True
+)
+
+retrieved, next_mem = mem(tokens, return_next_memories = True)
+
+# next_mem.last_segment holds the last segment's keys and values
+# next_mem.detach() drops both the fast weight graph and the segment cache graph
+```
+
+The cache is one segment deep and is replaced at every segment boundary. It is detached along with the
+fast weight memories when `detach_next_memories_every` triggers, which gives the usual truncated BPTT
+behavior for long sequences. The forget gate applies to the fast weight memory, not to the segment cache.
+
+`bench_transformer_xl.py` compares the toy copy task with and without the cache:
+
+```bash
+$ python bench_transformer_xl.py --seeds 42 43 44 --num-batches 300
+```
+
+On two 8-token chunks, the cached version reaches 99.9% second-half accuracy at 300 steps versus 89.8%
+without it, and is already ahead at 50 steps (77.6% versus 65.7%). With the fast-weight inner updates
+disabled, only the cached version can solve the task at all, since without it the second chunk has no
+access to the first.
+
 ## Citations
 
 ```bibtex
